@@ -1922,7 +1922,6 @@ def _build_command() -> list[str]:
     probe = st.session_state.get("probe_enabled",
                                   st.session_state.get("_probe_enabled_saved", False))
     cores = CORES
-    dry_run = st.session_state.get("dry_run", False)
 
     snakemake_bin = _find_tool("snakemake") or "snakemake"
     # gpu=1 serializes the evaluate rules on a GPU box; where there is no GPU
@@ -1953,9 +1952,6 @@ def _build_command() -> list[str]:
 
     if config_args:
         cmd += ["--config"] + config_args
-
-    if dry_run:
-        cmd.append("--dry-run")
 
     return cmd
 
@@ -2193,9 +2189,6 @@ def _tab_run():
         st.session_state["design_run_id"] = default_run_id
     st.text_input("Run ID", key="design_run_id",
                   help="Identifier for this run. Results will be saved under this name.")
-
-    # Controls
-    st.checkbox("Dry run (plan only, no execution)", key="dry_run")
 
     # Preflight
     errors = _preflight_checks()
@@ -3165,6 +3158,35 @@ def _render_pipeline_outcome(rc: int, warnings: list):
 # Tab 5: Results
 # ---------------------------------------------------------------------------
 
+def _no_results_message(run_dir: Path | None) -> tuple[str, str]:
+    """Explain why a design run has no ``*_final.csv``, as (st method, text).
+
+    Reads the status ``_save_run_config`` wrote and any filter step that ran
+    out of candidates, so a run that "succeeded" without output never just
+    shows an empty section.
+    """
+    if not run_dir or not run_dir.is_dir():
+        return "info", "No results found for this run."
+    status = ""
+    try:
+        status = str(json.loads((run_dir / "run_config.json").read_text()).get("status", ""))
+    except (OSError, ValueError, AttributeError):
+        pass
+    if status == "running":
+        return "info", "This run is still in progress; results will appear here when it finishes."
+    if status and not status.startswith("succeeded"):
+        return "error", (f"No primer pairs were produced: the run {status}. "
+                         "Check the log on the Run page, or use **Report a problem** below.")
+    diagnoses = explain_run(run_dir)
+    if diagnoses:
+        return "warning", ("No primer pairs were produced: "
+                           + " ".join(d.message for d in diagnoses))
+    if status:
+        return "warning", ("The run finished but produced no primer pairs output file. "
+                           "Try re-running it, or use **Report a problem** below.")
+    return "info", "No primer pair results for this run."
+
+
 def _tab_results():
     import io
     import zipfile
@@ -3271,7 +3293,8 @@ def _tab_results():
                 except Exception as exc:
                     st.error(f"Error reading {selected_csv_label}: {exc}")
         else:
-            st.info("No CSV results for this run yet.")
+            kind, message = _no_results_message(run_dir)
+            getattr(st, kind)(message)
 
     if workflow in ("design", "evaluate") and run_dir and run_dir.exists():
         _render_run_funnels(run_funnels(run_dir))
