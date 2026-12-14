@@ -12,7 +12,6 @@ import numpy as np
 import pandas as pd
 import torch
 from Bio import SeqIO
-from sklearn.preprocessing import MultiLabelBinarizer
 from torch.utils.data import DataLoader
 
 from primercast.models import load_models, PcrDataset, FEATURE_COLUMNS
@@ -41,6 +40,12 @@ ranked table with coverage, activity, and score.
     parser.add_argument("--reftype", dest="reftype", required=True, choices=["on", "off"], help="on-target or off-target")
     parser.add_argument("--threads", type=int, default=1, help="Number of threads for encoding")
     parser.add_argument(
+        "--target-table", action="store_true",
+        help="Also write the per-target classifier and regressor matrices "
+             "(.cl/.re). They have one column per reference sequence and "
+             "no other command reads them, so they are off by default.",
+    )
+    parser.add_argument(
         "--fail-if-empty", action="store_true",
         help="On-target only: stop (exit 3) with an explanation if no target "
              "sequence is predicted to amplify. Without it, the diagnostics are "
@@ -61,7 +66,7 @@ def _reach_hint(input_path):
             "within the amplicon length range.")
 
 
-def _coverage_diagnostics(args, tnames, reached, clstbl):
+def _coverage_diagnostics(args, tnames, reached, agg):
     """Target-level funnel for on-target evaluation (None for off-target)."""
     if args.reftype != "on":
         return None
@@ -72,16 +77,16 @@ def _coverage_diagnostics(args, tnames, reached, clstbl):
     diag.record("Target sequences in reference", len(tnames))
     diag.record("Reached by a primer pair (aligned, oriented, amplicon length)",
                 len(reached), hint=_reach_hint(args.input))
-    active = clstbl > .5 if clstbl is not None else None
+    active = agg['classifier'] > .5 if agg is not None else None
     diag.record(
         "Predicted to amplify (classifier > 0.5)",
-        int(active.any(axis=0).sum()) if active is not None else 0,
+        int(active.index.get_level_values(2)[active].nunique()) if active is not None else 0,
         hint="The model predicts no amplification of any target; mismatches "
              "(especially near the primer 3' ends) are the usual cause.",
     )
-    if active is not None and len(active) <= MAX_DETAIL_PAIRS:
+    if active is not None and active.index.droplevel(2).nunique() <= MAX_DETAIL_PAIRS:
         diag.details["pair_coverage"] = {
-            f"{f}/{r}": int(n) for (f, r), n in active.sum(axis=1).items()
+            f"{f}/{r}": int(n) for (f, r), n in active.groupby(level=[0, 1]).sum().items()
         }
     return diag
 
@@ -116,7 +121,7 @@ def run(args):
 
     header_flag = True
     mode = 'w'
-    clstbl, regtbl = [], []
+    agg = []
     reached = set()
 
     for i, chunk in enumerate(pd.read_csv(args.input, chunksize=20000)):
@@ -150,45 +155,37 @@ def run(args):
         chunk.loc[:, 'regressor'] = predict_reg
         chunk.to_csv(f'{args.output}.full', mode=mode, header=header_flag, index=False)
 
-        mlb = MultiLabelBinarizer()
-        onehot = mlb.fit_transform(chunk['targets'])
-        target_cols = list(mlb.classes_)
-
-        for label, l in zip(['classifier', 'regressor'], [clstbl, regtbl]):
-            targets_df = pd.DataFrame(onehot, columns=target_cols, index=chunk.index)
-            targets_df = targets_df.mul(chunk[label], axis=0)
-            evaltbl = pd.concat([chunk[['pname_f', 'pname_r']], targets_df], axis=1)
-            agg_dict = {c: "max" for c in evaltbl.columns[2:]}
-            evaltbl = evaltbl.groupby(['pname_f', 'pname_r']).agg(agg_dict).reset_index()
-            l.append(evaltbl)
-
-        # Periodically consolidate to bound memory
-        if len(clstbl) >= 10:
-            clstbl = [pd.concat(clstbl, ignore_index=True).groupby(['pname_f', 'pname_r']).agg("max").reset_index()]
-            regtbl = [pd.concat(regtbl, ignore_index=True).groupby(['pname_f', 'pname_r']).agg("max").reset_index()]
+        # Keep the best prediction per (pair, target) in long form. A dense
+        # pairs x panel matrix of the same information costs one cell per
+        # reference sequence per pair, nearly all of them zero.
+        agg.append(chunk[['pname_f', 'pname_r', 'targets', 'classifier', 'regressor']]
+                   .explode('targets')
+                   .groupby(['pname_f', 'pname_r', 'targets'], sort=False)
+                   [['classifier', 'regressor']].max())
 
         header_flag = False
         mode = 'a'
 
-    clstbl = pd.concat(clstbl, ignore_index=True)
-    regtbl = pd.concat(regtbl, ignore_index=True).reindex(columns=clstbl.columns)
-    agg_dict = {c: "max" for c in regtbl.columns[2:]}
-    regtbl = regtbl.reset_index().groupby(['pname_f', 'pname_r']).agg(agg_dict)
-    clstbl = clstbl.reset_index().groupby(['pname_f', 'pname_r']).agg(agg_dict)
-    clstbl.fillna(0).round(3).to_csv(f'{args.output}.cl')
-    regtbl.fillna(0).round(3).to_csv(f'{args.output}.re')
+    agg = pd.concat(agg)
+    if len(agg) > agg.index.nunique():
+        agg = agg.groupby(level=[0, 1, 2]).max()
+    if args.target_table:
+        agg['classifier'].unstack(fill_value=0).round(3).to_csv(f'{args.output}.cl')
+        agg['regressor'].unstack(fill_value=0).round(3).to_csv(f'{args.output}.re')
 
     # Compute coverage and activity
-    coverage = (clstbl > .5).sum(axis=1).reset_index(name='coverage')
+    active = agg['classifier'] > .5
+    coverage = active.groupby(level=[0, 1]).sum().reset_index(name='coverage')
+    active_reg = agg['regressor'].where(active).groupby(level=[0, 1])
     if args.reftype == 'on':
         coverage['coverage'] = coverage['coverage'] / len(tnames)
         # Activity = mean(reg) over active targets only
         # (coverage already penalizes missing/inactive targets; no double penalty)
-        active_mask = clstbl > .5
-        active_reg = regtbl.where(active_mask)
-        activity = active_reg.mean(axis=1).reset_index(name='activity')
+        activity = active_reg.mean().reset_index(name='activity')
     else:
-        activity = (regtbl * (clstbl > .5)).max(axis=1).reset_index(name='activity')
+        # Best active target, floored at zero: a pair whose only active targets
+        # carry a negative predicted activity does not amplify anything.
+        activity = active_reg.max().clip(lower=0).reset_index(name='activity')
 
     res = coverage.merge(activity, on=['pname_f', 'pname_r'])
     res['activity'] = res['activity'].fillna(0)
@@ -199,4 +196,4 @@ def run(args):
     runtime = time.time() - start_time
     print(f"Wrote {len(res)} lines to {args.output} ({runtime:.1f} sec)")
 
-    _finish_diagnostics(_coverage_diagnostics(args, tnames, reached, clstbl), args.output)
+    _finish_diagnostics(_coverage_diagnostics(args, tnames, reached, agg), args.output)

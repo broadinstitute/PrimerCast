@@ -337,16 +337,19 @@ def test_evaluate_without_pairs_stops_when_fatal(tmp_path):
 
 def test_coverage_diagnostics_counts_targets_and_pairs(tmp_path):
     args = _eval_args(tmp_path)
-    index = pd.MultiIndex.from_tuples([("p1_for", "p1_rev"), ("p2_for", "p2_rev")])
-    clstbl = pd.DataFrame({"s1": [0.9, 0.2], "s2": [0.1, 0.3]}, index=index)
+    index = pd.MultiIndex.from_tuples(
+        [("p1_for", "p1_rev", "s1"), ("p1_for", "p1_rev", "s2"),
+         ("p2_for", "p2_rev", "s1"), ("p2_for", "p2_rev", "s2")])
+    agg = pd.DataFrame({"classifier": [0.9, 0.1, 0.2, 0.3],
+                        "regressor": [1.0, 0.0, 0.0, 0.0]}, index=index)
 
-    diag = evaluate._coverage_diagnostics(args, ["s1", "s2", "s3"], {"s1", "s2"}, clstbl)
+    diag = evaluate._coverage_diagnostics(args, ["s1", "s2", "s3"], {"s1", "s2"}, agg)
 
     assert [s["remaining"] for s in diag.steps] == [3, 2, 1]
     assert not diag.empty
     assert diag.details["pair_coverage"] == {"p1_for/p1_rev": 1, "p2_for/p2_rev": 0}
     assert evaluate._coverage_diagnostics(
-        argparse.Namespace(**{**vars(args), "reftype": "off"}), [], set(), clstbl) is None
+        argparse.Namespace(**{**vars(args), "reftype": "off"}), [], set(), agg) is None
 
 
 def test_run_warnings_selects_non_fatal_empty_evaluations_and_rescues(tmp_path):
