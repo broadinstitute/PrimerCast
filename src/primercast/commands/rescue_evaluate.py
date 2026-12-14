@@ -34,7 +34,7 @@ def register(subparsers):
         ),
     )
     parser.add_argument("--eval", dest="eval_path", required=True,
-                        help="Path to .eval file (derives .full, .cl, .re)")
+                        help="Path to .eval file (derives .full and .rescue.json)")
     parser.add_argument("--report-dir", dest="report_dir", required=True,
                         help="Directory containing per-primer-set .xlsx reports")
     parser.add_argument("--fasta", required=True, help="Primer FASTA file")
