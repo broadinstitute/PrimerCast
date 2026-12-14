@@ -154,10 +154,22 @@ def _read_int_param(name, default):
 PROBE_MAX_MISMATCHES = _read_int_param('PROBE_MAX_MISMATCHES', 2)
 PROBE_MAX_INDELS = _read_int_param('PROBE_MAX_INDELS', 0)
 
-# bowtie2 seed length (-L). The default of 6 is tuned for viral genomes of tens
-# of kilobases; against a reference of tens of megabases the seed search becomes
-# intractable and a longer seed (10) is needed.
-SEED_LEN = _read_int_param('SEED_LEN', 6)
+# bowtie2 seed length (-L). 6 is tuned for viral genomes of tens of kilobases.
+# Against a reference of tens of megabases the seed search becomes intractable
+# (135 s for five primers on 72 Mb), so a longer seed is chosen for those.
+# Setting SEED_LEN in params.txt overrides the choice for every reference.
+SEED_LEN = _read_int_param('SEED_LEN', 0)  # 0 = choose from the reference size
+SEED_LEN_LARGE_REF_BYTES = 10_000_000
+
+def seed_len(target):
+    """bowtie2 -L for this reference: 10 over SEED_LEN_LARGE_REF_BYTES, else 6."""
+    if SEED_LEN:
+        return SEED_LEN
+    try:
+        big = os.path.getsize(f"{TARGET_DIR}/{target}.fa") > SEED_LEN_LARGE_REF_BYTES
+    except OSError:
+        return 6
+    return 10 if big else 6
 
 ############################################
 # Helper functions
@@ -655,7 +667,7 @@ rule align:
         min(2, MAX_CORES)
     params:
         reference=lambda wc: f"bt2_index/{wc.target}",
-        mapOption=f"--mp 2,2 --np 2 --rdg 4,4 --rfg 4,4 -L {SEED_LEN} -N 1 --score-min L,-0.6,-0.6"
+        mapOption=lambda wc: f"--mp 2,2 --np 2 --rdg 4,4 --rfg 4,4 -L {seed_len(wc.target)} -N 1 --score-min L,-0.6,-0.6"
     shell:
         "bowtie2 -x '{params.reference}' -U '{input.fasta}' -f "
         "-p {threads} --reorder -k 50000 {params.mapOption} "
@@ -681,7 +693,7 @@ rule align_probes:
         min(2, MAX_CORES)
     params:
         reference=lambda wc: f"bt2_index/{wc.target}",
-        mapOption=f"--mp 3,3 --np 2 --rdg 6,4 --rfg 6,4 -L {SEED_LEN} -N 1 --score-min L,-0.6,-0.6"
+        mapOption=lambda wc: f"--mp 3,3 --np 2 --rdg 6,4 --rfg 6,4 -L {seed_len(wc.target)} -N 1 --score-min L,-0.6,-0.6"
     shell:
         "bowtie2 -x '{params.reference}' -U '{input.fasta}' -f "
         "-p {threads} --reorder -k 50000 {params.mapOption} "

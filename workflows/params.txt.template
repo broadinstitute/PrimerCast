@@ -42,10 +42,11 @@ QUICK_COV_MIN = 1.0
 QUICK_ACT_MIN = 1.0
 
 ## Parameters in alignment
-# bowtie2 seed length (-L). 6 is tuned for viral genomes of tens of kilobases.
-# Against a reference of tens of megabases, such as a whole transcriptome, the
-# seed search becomes intractable; raise this to 10 there.
-SEED_LEN = 6
+# bowtie2 seed length (-L). Left unset, it is chosen from the size of each
+# reference: 6, which is tuned for viral genomes of tens of kilobases, and 10
+# for references over 10 MB, such as a whole transcriptome, where the shorter
+# seed search becomes intractable. Set it to use one value for every reference.
+# SEED_LEN = 6
 
 ## Parameters in input preparation
 AMPLEN_MIN = 60
