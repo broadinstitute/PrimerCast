@@ -39,6 +39,9 @@ from primercast.utils import (
 from primercast.utils.diagnostics import StageDiagnostics
 
 
+SEED_LEN_LARGE_REF_BYTES = 10_000_000
+
+
 def register(subparsers):
     """Register the quick-design subcommand."""
     parser = subparsers.add_parser(
@@ -78,6 +81,14 @@ full pipeline would take too long.
     parser.add_argument("--probe-pair-csv", dest="probe_pair_csv", default=None,
                        help="Output probe pair assignment CSV (probe mode, records which probe goes with which primer pair)")
     parser.add_argument("--threads", type=int, default=1, help="Number of threads")
+    parser.add_argument(
+        "--seed-len", dest="seed_len", type=int, default=0,
+        help="bowtie2 seed length (-L). By default it is chosen from the size "
+             "of the reference: 6, which is tuned for viral genomes of tens of "
+             "kilobases, and 10 above %d bytes, where the shorter seed search "
+             "becomes intractable. Give a value to use it for every reference."
+             % SEED_LEN_LARGE_REF_BYTES,
+    )
     parser.set_defaults(func=run)
 
 
@@ -897,11 +908,32 @@ def _write_batch_fasta_and_features(fwd_seqs, rev_seqs, features, name, batch_id
     return fasta_path, feat_path, fwd_name_to_seq, rev_name_to_seq
 
 
-def _align_batch(fasta_path, index_prefix, n_targets, threads, tmpdir, batch_idx):
+def _auto_seed_len(ref_path, override=0):
+    """bowtie2 -L for this reference: 10 over SEED_LEN_LARGE_REF_BYTES, else 6.
+
+    6 is tuned for viral genomes of tens of kilobases. Against a reference of
+    tens of megabases the seed search becomes intractable (135 s for five
+    primers on 72 Mb), so a longer seed is used there. A non-zero override
+    wins.
+    """
+    if override:
+        return override
+    try:
+        big = os.path.getsize(ref_path) > SEED_LEN_LARGE_REF_BYTES
+    except OSError:
+        return 6
+    return 10 if big else 6
+
+
+def _align_batch(fasta_path, index_prefix, n_targets, threads, tmpdir, batch_idx,
+                 seed_len=6):
     """Align batch primers with bowtie2 and parse SAM into mapped format.
 
     Returns path to mapped file.
     """
+    if seed_len != 6:
+        print(f"(seed length {seed_len}) ", end="", flush=True)
+
     sam_path = Path(tmpdir) / f"batch_{batch_idx}.sam"
     mapped_path = Path(tmpdir) / f"batch_{batch_idx}.mapped"
 
@@ -915,7 +947,7 @@ def _align_batch(fasta_path, index_prefix, n_targets, threads, tmpdir, batch_idx
         "-k", str(k),
         "--mp", "2,2", "--np", "2",
         "--rdg", "4,4", "--rfg", "4,4",
-        "-L", "6", "-N", "1",
+        "-L", str(seed_len), "-N", "1",
         "--score-min", "L,-0.6,-0.6",
         "--no-hd", "--no-unal",
         "-S", str(sam_path),
@@ -2021,7 +2053,8 @@ def _run_probe_first(args, params, primer_params, cov_min, act_min, min_pairs, s
             # Align
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=_auto_seed_len(str(win_target_fa), getattr(args, "seed_len", 0))
             )
             print("done.")
 
@@ -2298,7 +2331,8 @@ def _run_primers_first(args, params, primer_params, cov_min, act_min, min_pairs,
 
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=_auto_seed_len(str(win_target_fa), getattr(args, "seed_len", 0))
             )
             print("done.")
 
@@ -2737,7 +2771,8 @@ def _run_multi_region(args, params, primer_params, cov_min, act_min, min_pairs, 
             # Align
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=_auto_seed_len(str(win_target_fa), getattr(args, "seed_len", 0))
             )
             print("done.")
 
@@ -2973,7 +3008,8 @@ def _run_single_window(args, params, primer_params, cov_min, act_min, min_pairs,
 
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=_auto_seed_len(str(bt2_ref), getattr(args, "seed_len", 0))
             )
             print("done.")
 
