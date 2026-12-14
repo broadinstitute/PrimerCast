@@ -118,9 +118,9 @@ else:
     TARGETS_PATTERN = "|".join(TARGETS) if TARGETS else ".*"
     ALL_TARGETS_PATTERN = "|".join(ALL_TARGETS) if ALL_TARGETS else ".*"
 
-# Read probe filtering params (used for post-alignment filtering)
-def _read_probe_param(name, default):
-    """Read a probe parameter from params file."""
+# Read integer params from the params file (probe filtering, alignment seed length)
+def _read_int_param(name, default):
+    """Read an integer parameter from params file."""
     if not os.path.exists(PARAMS):
         return default
     with open(PARAMS) as f:
@@ -132,8 +132,13 @@ def _read_probe_param(name, default):
                     return default
     return default
 
-PROBE_MAX_MISMATCHES = _read_probe_param('PROBE_MAX_MISMATCHES', 2)
-PROBE_MAX_INDELS = _read_probe_param('PROBE_MAX_INDELS', 0)
+PROBE_MAX_MISMATCHES = _read_int_param('PROBE_MAX_MISMATCHES', 2)
+PROBE_MAX_INDELS = _read_int_param('PROBE_MAX_INDELS', 0)
+
+# bowtie2 seed length (-L). The default of 6 is tuned for viral genomes of tens
+# of kilobases; against a reference of tens of megabases the seed search becomes
+# intractable and a longer seed (10) is needed.
+SEED_LEN = _read_int_param('SEED_LEN', 6)
 
 ############################################
 # Helper functions
@@ -631,7 +636,7 @@ rule align:
         min(2, MAX_CORES)
     params:
         reference=lambda wc: f"bt2_index/{wc.target}",
-        mapOption="--mp 2,2 --np 2 --rdg 4,4 --rfg 4,4 -L 6 -N 1 --score-min L,-0.6,-0.6"
+        mapOption=f"--mp 2,2 --np 2 --rdg 4,4 --rfg 4,4 -L {SEED_LEN} -N 1 --score-min L,-0.6,-0.6"
     shell:
         "bowtie2 -x '{params.reference}' -U '{input.fasta}' -f "
         "-p {threads} -k 50000 {params.mapOption} "
@@ -657,7 +662,7 @@ rule align_probes:
         min(2, MAX_CORES)
     params:
         reference=lambda wc: f"bt2_index/{wc.target}",
-        mapOption="--mp 3,3 --np 2 --rdg 6,4 --rfg 6,4 -L 6 -N 1 --score-min L,-0.6,-0.6"
+        mapOption=f"--mp 3,3 --np 2 --rdg 6,4 --rfg 6,4 -L {SEED_LEN} -N 1 --score-min L,-0.6,-0.6"
     shell:
         "bowtie2 -x '{params.reference}' -U '{input.fasta}' -f "
         "-p {threads} -k 50000 {params.mapOption} "

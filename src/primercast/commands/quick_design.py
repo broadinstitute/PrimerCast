@@ -78,6 +78,13 @@ full pipeline would take too long.
     parser.add_argument("--probe-pair-csv", dest="probe_pair_csv", default=None,
                        help="Output probe pair assignment CSV (probe mode, records which probe goes with which primer pair)")
     parser.add_argument("--threads", type=int, default=1, help="Number of threads")
+    parser.add_argument(
+        "--seed-len", dest="seed_len", type=int, default=6,
+        help="bowtie2 seed length (-L). The default of 6 is tuned for viral "
+             "genomes of tens of kilobases. Against a reference of tens of "
+             "megabases the seed search becomes intractable; raise it to 10 "
+             "there, which is far faster and keeps most alignments.",
+    )
     parser.set_defaults(func=run)
 
 
@@ -897,7 +904,8 @@ def _write_batch_fasta_and_features(fwd_seqs, rev_seqs, features, name, batch_id
     return fasta_path, feat_path, fwd_name_to_seq, rev_name_to_seq
 
 
-def _align_batch(fasta_path, index_prefix, n_targets, threads, tmpdir, batch_idx):
+def _align_batch(fasta_path, index_prefix, n_targets, threads, tmpdir, batch_idx,
+                 seed_len=6):
     """Align batch primers with bowtie2 and parse SAM into mapped format.
 
     Returns path to mapped file.
@@ -915,7 +923,7 @@ def _align_batch(fasta_path, index_prefix, n_targets, threads, tmpdir, batch_idx
         "-k", str(k),
         "--mp", "2,2", "--np", "2",
         "--rdg", "4,4", "--rfg", "4,4",
-        "-L", "6", "-N", "1",
+        "-L", str(seed_len), "-N", "1",
         "--score-min", "L,-0.6,-0.6",
         "--no-hd", "--no-unal",
         "-S", str(sam_path),
@@ -2021,7 +2029,8 @@ def _run_probe_first(args, params, primer_params, cov_min, act_min, min_pairs, s
             # Align
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=getattr(args, "seed_len", 6)
             )
             print("done.")
 
@@ -2298,7 +2307,8 @@ def _run_primers_first(args, params, primer_params, cov_min, act_min, min_pairs,
 
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=getattr(args, "seed_len", 6)
             )
             print("done.")
 
@@ -2737,7 +2747,8 @@ def _run_multi_region(args, params, primer_params, cov_min, act_min, min_pairs, 
             # Align
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=getattr(args, "seed_len", 6)
             )
             print("done.")
 
@@ -2973,7 +2984,8 @@ def _run_single_window(args, params, primer_params, cov_min, act_min, min_pairs,
 
             print("  Aligning...", end=" ", flush=True)
             mapped_path = _align_batch(
-                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx
+                fasta_path, index_prefix, n_targets, args.threads, tmpdir, batch_idx,
+                seed_len=getattr(args, "seed_len", 6)
             )
             print("done.")
 

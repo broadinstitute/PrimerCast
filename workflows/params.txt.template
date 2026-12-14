@@ -41,6 +41,12 @@ MAX_PROBES_PER_PAIR = 5  # Maximum number of probes to output per primer pair
 QUICK_COV_MIN = 1.0
 QUICK_ACT_MIN = 1.0
 
+## Parameters in alignment
+# bowtie2 seed length (-L). 6 is tuned for viral genomes of tens of kilobases.
+# Against a reference of tens of megabases, such as a whole transcriptome, the
+# seed search becomes intractable; raise this to 10 there.
+SEED_LEN = 6
+
 ## Parameters in input preparation
 AMPLEN_MIN = 60
 AMPLEN_MAX = 200
