@@ -86,10 +86,14 @@ DEFAULT_VIRUSES = [
 ]
 
 
+# NCBI datasets CLI; the GUI sets the full path when it is not on PATH.
+DATASETS_BIN = "datasets"
+
+
 def fetch_continent(taxid: int, continent: str) -> list[dict]:
     """Run datasets summary for one taxid + continent, return parsed records."""
     cmd = [
-        "datasets", "summary", "virus", "genome",
+        DATASETS_BIN, "summary", "virus", "genome",
         "taxon", str(taxid),
         "--geo-location", continent,
         "--as-json-lines",

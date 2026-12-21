@@ -483,8 +483,22 @@ FASTA_UPLOAD_TYPES = ["fa", "fasta", "fna", "bz2", "gz"]
 # what to do about it. Hence the note below, shown next to every uploader.
 UPLOAD_SIZE_LIMIT_MB = 32
 
+
+def _upload_limit_mb() -> int:
+    """This server's real per-file upload limit (Streamlit's server.maxUploadSize).
+
+    32 in the Cloud Run image (see above); Streamlit's default, 200, on a local
+    install, which has no ingress in front of it -- so the notes must not claim
+    the hosted limit there.
+    """
+    try:
+        return int(st.get_option("server.maxUploadSize"))
+    except Exception:
+        return UPLOAD_SIZE_LIMIT_MB
+
+
 UPLOAD_SIZE_HINT = (
-    f"Files over {UPLOAD_SIZE_LIMIT_MB} MB must be compressed — upload the "
+    f"Files over {_upload_limit_mb()} MB must be compressed — upload the "
     ".gz or .bz2 and it is expanded automatically."
 )
 
@@ -498,7 +512,7 @@ MAX_OFFTARGET_FILES = 10
 def _render_upload_note() -> None:
     """Explain the upload ceiling and how to get a large genome past it."""
     st.caption(
-        f":material/info: **Uploads are limited to {UPLOAD_SIZE_LIMIT_MB} MB.** "
+        f":material/info: **Uploads are limited to {_upload_limit_mb()} MB.** "
         "For anything larger, compress it first and upload the compressed "
         "file — it is decompressed here automatically:\n\n"
         "`gzip -k yourfile.fa` &nbsp;or&nbsp; `bzip2 -k yourfile.fa`\n\n"
@@ -1137,6 +1151,17 @@ def _download_virus_map_data():
     CONTINENTS = _mod.CONTINENTS
     fetch_continent = _mod.fetch_continent
     extract_record = _mod.extract_record
+
+    datasets_bin = _find_tool("datasets")
+    if not datasets_bin:
+        st.error(
+            "The virus map needs NCBI's `datasets` command-line tool, which was not "
+            "found. Install it into this environment with "
+            "`conda install -c conda-forge ncbi-datasets-cli` (it is in "
+            "`environment.yml`), then reload this page."
+        )
+        return
+    _mod.DATASETS_BIN = datasets_bin
 
     st.subheader("Downloading virus geographic data...")
     st.caption("This is a one-time download from NCBI. It may take a few minutes.")
@@ -5050,7 +5075,7 @@ def _monitor_preflight_checks() -> list[str]:
     errors = []
     if not st.session_state.get("monitor_spreadsheet_data"):
         errors.append("Load a spreadsheet first.")
-    if not shutil.which("gget"):
+    if not _check_tool("gget"):
         errors.append("Tool 'gget' not found in PATH. Run: pip install gget")
     for tool in ("snakemake", "bowtie2", "sam2pairwise"):
         if not _check_tool(tool):
@@ -5585,15 +5610,22 @@ def _error_report_inputs(report: dict) -> list[tuple[Path, str]]:
 
 @st.dialog("Report a problem")
 def _report_dialog(run_id: str, context: str):
-    st.markdown(f"Send run **{run_id}** to the PrimerCast team so we can investigate.")
+    if REPORT_BUCKET:
+        st.markdown(f"Send run **{run_id}** to the PrimerCast team so we can investigate.")
+    else:
+        # Local install: no bucket to upload to, so the bundle is saved here and
+        # the user emails it to us themselves.
+        st.markdown(f"Package run **{run_id}** into a report file you can email to the "
+                    "PrimerCast team (see the Contact page).")
     message = st.text_area("What went wrong? (optional)",
                            max_chars=error_report.MAX_MESSAGE_CHARS)
     email = st.text_input("Your email (optional, so we can follow up)")
     st.caption(
         "The report includes this run's settings, log and output files, plus the "
-        "sequence files it used. Reports are kept privately for 90 days."
+        "sequence files it used."
+        + (" Reports are kept privately for 90 days." if REPORT_BUCKET else "")
     )
-    if not st.button("Send report", type="primary"):
+    if not st.button("Send report" if REPORT_BUCKET else "Create report", type="primary"):
         return
     if email.strip() and not error_report.clean_contact_email(email):
         st.error("That email address doesn't look valid.")
@@ -5730,6 +5762,15 @@ def _page_monitor_report():
     if email_configured:
         st.markdown(f"Sender: `{email_sender}`")
         default_recipients = str(params.get("EMAIL_RECIPIENTS", "")).strip()
+        in_params = all(str(params.get(k, "")).strip()
+                        for k in ("EMAIL_SENDER", "EMAIL_PASSWORD"))
+        if not MONITOR_ON_CLOUD and not in_params:
+            st.caption(
+                "Email settings come from environment variables, which the daily cron "
+                "job that runs later scheduled reports does not see. Put `EMAIL_SENDER` "
+                f"/ `EMAIL_PASSWORD` (and any `SMTP_*`) in `{params_path}` so those "
+                "reports are emailed too."
+            )
     else:
         st.warning(
             "Admin email not configured. Set `EMAIL_SENDER` and `EMAIL_PASSWORD` "
@@ -5801,6 +5842,19 @@ def _page_monitor_report():
                 st.session_state._run_page_fresh = True
                 _navigate("run")
                 st.rerun()
+
+    # A local install has no sending account until the user sets one up, but the
+    # monitor itself runs here and its reports can be downloaded on the Results
+    # page -- so offer a single run without email or a schedule.
+    if not email_configured and not MONITOR_JOB:
+        st.caption("Or run the monitor once now, without email or a schedule; its "
+                   "reports can be downloaded on the Results page.")
+        if st.button("Run once without email →", use_container_width=True,
+                     key="report_run_once"):
+            st.session_state.pop("monitor_schedule", None)
+            st.session_state._run_page_fresh = True
+            _navigate("run")
+            st.rerun()
 
 
 def _public_base_url() -> str:
@@ -5876,9 +5930,13 @@ def _create_monitor_schedule(frequency: str, interval_days: int | None = None) -
         st.error(f"Could not save the monitor schedule: {e}")
         return False
 
-    if not MONITOR_ON_CLOUD and not _install_dispatch_cron(MONITOR_STORE_DIR):
+    # cron does not see this process's environment, so the dispatcher reads the
+    # email settings from params.txt (--email-params).
+    params_path = PROJECT_ROOT / "params.txt"
+    if not MONITOR_ON_CLOUD and not _install_dispatch_cron(MONITOR_STORE_DIR, params_path):
         st.toast("Schedule saved, but the daily cron job could not be installed. Run "
-                 f"`adapt monitor-dispatch --store-dir {MONITOR_STORE_DIR}` daily yourself.",
+                 f"`adapt monitor-dispatch --store-dir {MONITOR_STORE_DIR} "
+                 f"--email-params {params_path}` daily yourself.",
                  icon="⚠️")
 
     st.session_state["monitor_schedule"] = schedule

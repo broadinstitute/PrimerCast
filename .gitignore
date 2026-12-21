@@ -91,8 +91,10 @@ target_seqs/selected/
 params.txt
 !workflows/params.txt.template
 
-# Monitor working directory
+# Monitor working directory, and the local GUI's scheduled monitors (private
+# manage-link tokens and recipient emails)
 monitor/
+monitor_schedules/
 
 # Virus map cached data (download via fetch_virus_map_data.py)
 gui/virus_map_data/
