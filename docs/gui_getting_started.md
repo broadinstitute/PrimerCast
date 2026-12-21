@@ -87,6 +87,51 @@ Go back to the terminal and press **Ctrl+C** to stop the server.
 
 ---
 
+## How the local GUI differs from the hosted site
+
+The local GUI runs the same code as the hosted site, and Design, Evaluate, Past Results,
+the virus map and NCBI fetches work the same way. A few things depend on services the
+hosted site has and a local install does not:
+
+| Feature | Hosted site | Local install |
+|---------|-------------|---------------|
+| Results | Lost on redeploy | Kept in `runs/` (or `PRIMERCAST_DATA_DIR`) |
+| Upload limit | 32 MB per file (compress larger files) | 200 MB per file |
+| Report a problem | Sent to the team | Saved under `error_reports/` for you to email us |
+| Monitor emails | Sent from the PrimerCast address | Needs your own email account (see below) |
+| Scheduled monitors | Run by a Google Cloud job | Run by a daily `cron` job on your computer |
+
+### Setting up Monitor emails locally
+
+Monitor reports are emailed, so the local GUI needs an account to send from. Copy
+`workflows/params.txt.template` to `params.txt` in the project folder and fill in:
+
+```
+EMAIL_SENDER = you@gmail.com
+EMAIL_PASSWORD = your-app-password
+```
+
+For Gmail, use an [app password](https://support.google.com/accounts/answer/185833), not
+your normal password. For another provider, also set `SMTP_HOST`, `SMTP_PORT` and, if the
+login differs from the sender, `SMTP_USER`. Keep these in `params.txt` rather than in
+`PRIMERCAST_EMAIL_*` environment variables: scheduled runs come from `cron`, which does
+not see your terminal's environment, and read `params.txt` instead.
+
+### Scheduled monitors
+
+When you save a schedule, the GUI adds one line to your `crontab` that runs
+`adapt monitor-dispatch` every day at midnight. Your computer has to be on (and awake)
+then; a run that is missed is picked up at the next midnight it is. Check the line with
+`crontab -l`, and its output in `monitor_schedules/dispatch.log`.
+
+**macOS:** if the project folder is under Desktop, Documents or Downloads, macOS blocks
+`cron` from reading it until you give `cron` Full Disk Access: System Settings → Privacy
+& Security → Full Disk Access → **+**, press **Cmd+Shift+G**, enter `/usr/sbin/cron`, and
+turn it on. Alternatively, keep the project folder somewhere else, such as your home
+folder.
+
+---
+
 ## Returning after the first time
 
 After initial setup, you only need two commands to relaunch:
@@ -110,4 +155,6 @@ streamlit run gui/app.py
 
 **Browser doesn't open** -- Manually navigate to `http://localhost:8501` in your browser.
 
-**Environment creation is slow** -- This is normal for the first install. Subsequent activations will be fast.
+**Environment creation is slow** -- A few minutes is normal for the first install. If it sits at "Solving environment" for much longer, your conda is older than 23.10 and uses its slow classic solver; press Ctrl+C and run `conda env create --solver=libmamba -f environment.yml` instead.
+
+**An older `qprimer-designer` environment** -- Environments made before the rename may lack tools added since (`gget` for NCBI fetches and Monitor, `datasets` for the virus map). Create a fresh one with `conda env create -f environment.yml`, or update it with `conda env update -n qprimer-designer -f environment.yml`.

@@ -802,3 +802,49 @@ class TestSetCronLine:
             raise FileNotFoundError
         with patch("primercast.adapt_cli.subprocess.run", missing):
             assert _set_cron_line("x", None) is False
+
+
+class TestDispatchCron:
+    """The local GUI's daily cron line must work under cron's bare environment."""
+
+    def test_line_sets_path_and_email_params(self, tmp_path):
+        from primercast import adapt_cli
+        adapt = tmp_path / "env bin" / "adapt"
+        adapt.parent.mkdir()
+        adapt.write_text("")
+        written = {}
+
+        def fake_set(tag, line):
+            written[tag] = line
+            return True
+        stale = tmp_path / "base" / "adapt"  # an older install, earlier on PATH
+        with patch.object(adapt_cli.shutil, "which", return_value=str(stale)), \
+                patch.object(adapt_cli.sys, "executable", str(adapt.parent / "python")), \
+                patch.object(adapt_cli, "_set_cron_line", fake_set):
+            assert adapt_cli._install_dispatch_cron(tmp_path / "store",
+                                                    tmp_path / "params.txt")
+        line = written["primercast-monitor-dispatch"]
+        assert line.startswith("0 0 * * * PATH=")
+        # The env's bin dir (quoted: it has a space) comes before the system dirs.
+        assert line.index(str(adapt.parent)) < line.index(":/usr/bin")
+        assert f"--email-params {tmp_path / 'params.txt'}" in line
+        assert line.endswith("# primercast-monitor-dispatch")
+
+    def test_no_adapt(self, tmp_path):
+        from primercast import adapt_cli
+        with patch.object(adapt_cli.shutil, "which", return_value=None), \
+                patch.object(adapt_cli.sys, "executable", str(tmp_path / "python")):
+            assert adapt_cli._install_dispatch_cron(tmp_path) is False
+
+    def test_load_email_env(self, tmp_path, monkeypatch):
+        from primercast import adapt_cli
+        params = tmp_path / "params.txt"
+        params.write_text("EMAIL_SENDER = a@x.org\nEMAIL_PASSWORD = k\nSMTP_PORT = 587\n")
+        for key in adapt_cli._EMAIL_PARAM_KEYS:
+            monkeypatch.delenv(f"PRIMERCAST_{key}", raising=False)
+        monkeypatch.setenv("PRIMERCAST_SMTP_PORT", "465")  # already set: kept
+        loaded = adapt_cli._load_email_env(params)
+        assert set(loaded) == {"PRIMERCAST_EMAIL_SENDER", "PRIMERCAST_EMAIL_PASSWORD"}
+        assert adapt_cli._email_config({}) == ("a@x.org", "k")
+        assert adapt_cli._smtp_config({})[1] == 465
+        assert adapt_cli._load_email_env(tmp_path / "missing.txt") == []

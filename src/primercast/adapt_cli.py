@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import smtplib
 import subprocess
@@ -1568,9 +1569,9 @@ def _install_cron(work_dir: Path, params_file: Path, schedule_email: str,
         sys.exit(1)
 
     cmd = (
-        f"cd {work_dir.resolve()} && "
-        f"{adapt_path} monitor --params {params_file.resolve()} "
-        f"--workdir {work_dir.resolve()}"
+        f"cd {shlex.quote(str(work_dir.resolve()))} && {_cron_env(adapt_path)}"
+        f"{shlex.quote(adapt_path)} monitor --params {shlex.quote(str(params_file.resolve()))} "
+        f"--workdir {shlex.quote(str(work_dir.resolve()))}"
     )
     if schedule_email:
         cmd += f" --email {schedule_email}"
@@ -1584,6 +1585,20 @@ def _install_cron(work_dir: Path, params_file: Path, schedule_email: str,
     else:
         print("Error installing cron job", file=sys.stderr)
         sys.exit(1)
+
+
+def _cron_env(adapt_path: str) -> str:
+    """``PATH=... `` prefix for a cron command.
+
+    cron runs jobs with a bare PATH (/usr/bin:/bin), so the conda env's tools
+    (snakemake, bowtie2, sam2pairwise, gget, ...) would not be found. Put the
+    env's bin dir -- where ``adapt`` and this Python live -- first.
+    """
+    dirs = list(dict.fromkeys([str(Path(adapt_path).resolve().parent),
+                               str(Path(adapt_path).parent),
+                               str(Path(sys.executable).parent),
+                               "/usr/local/bin", "/usr/bin", "/bin"]))
+    return f"PATH={shlex.quote(os.pathsep.join(dirs))} "
 
 
 def _set_cron_line(tag: str, line: str | None) -> bool:
@@ -1611,17 +1626,49 @@ def _uninstall_cron():
         print("crontab not available.")
 
 
-def _install_dispatch_cron(store_dir: Path) -> bool:
+def _install_dispatch_cron(store_dir: Path, email_params: Path | None = None) -> bool:
     """Install a daily cron line running ``adapt monitor-dispatch`` (local GUI schedules).
 
-    On Cloud Run, Cloud Scheduler triggers the dispatcher job instead.
+    On Cloud Run, Cloud Scheduler triggers the dispatcher job instead. ``email_params``
+    is the params.txt holding the email/SMTP settings: cron does not see the GUI's
+    environment, so the dispatcher reads them from there (see --email-params).
     """
-    adapt_path = shutil.which("adapt")
+    # The adapt of this environment first: an earlier one on PATH (e.g. a base conda
+    # env's, left from an older install) may not even import this package.
+    sibling = Path(sys.executable).parent / "adapt"
+    adapt_path = str(sibling) if sibling.exists() else shutil.which("adapt")
     if not adapt_path:
         return False
-    line = (f"0 0 * * * {adapt_path} monitor-dispatch --store-dir {store_dir.resolve()}"
-            f" >> {store_dir.resolve() / 'dispatch.log'} 2>&1  # primercast-monitor-dispatch")
+    store = shlex.quote(str(store_dir.resolve()))
+    log = shlex.quote(str(store_dir.resolve() / "dispatch.log"))
+    cmd = f"{_cron_env(adapt_path)}{shlex.quote(adapt_path)} monitor-dispatch --store-dir {store}"
+    if email_params is not None:
+        cmd += f" --email-params {shlex.quote(str(Path(email_params).resolve()))}"
+    line = f"0 0 * * * {cmd} >> {log} 2>&1  # primercast-monitor-dispatch"
     return _set_cron_line("primercast-monitor-dispatch", line)
+
+
+# params.txt keys a dispatcher passes on to its monitor runs (as PRIMERCAST_<key>).
+_EMAIL_PARAM_KEYS = ("EMAIL_SENDER", "EMAIL_PASSWORD", "SMTP_HOST", "SMTP_PORT", "SMTP_USER")
+
+
+def _load_email_env(params_file: Path) -> list[str]:
+    """Export ``params_file``'s email/SMTP settings as PRIMERCAST_* env defaults.
+
+    Variables already set win. Returns the keys that were set. A missing file is
+    not an error (email simply stays unconfigured, as on a fresh checkout).
+    """
+    if not params_file.exists():
+        return []
+    params = parse_params(params_file)
+    loaded = []
+    for key in _EMAIL_PARAM_KEYS:
+        value = str(params.get(key, "")).strip()
+        env_key = f"PRIMERCAST_{key}"
+        if value and not os.environ.get(env_key, "").strip():
+            os.environ[env_key] = value
+            loaded.append(env_key)
+    return loaded
 
 
 def cmd_monitor(args):
@@ -1910,6 +1957,8 @@ def cmd_monitor_dispatch(args):
     """Run every due monitor schedule from the schedule store (see monitor_schedule)."""
     from primercast import monitor_schedule
 
+    if args.email_params:
+        _load_email_env(Path(args.email_params))
     store = monitor_schedule.get_store(Path(args.store_dir))
     results = monitor_schedule.dispatch(
         store,
@@ -2086,6 +2135,10 @@ Examples:
     p_dispatch.add_argument("--purge-after-days", type=int, default=90,
                             help="Delete data of schedules stopped this many days ago "
                                  "(default: 90)")
+    p_dispatch.add_argument("--email-params", default=None,
+                            help="params.txt to read EMAIL_SENDER / EMAIL_PASSWORD / SMTP_* "
+                                 "from when they are not in the environment (the local "
+                                 "GUI's cron line passes its params.txt)")
     p_dispatch.add_argument("--dry-run", action="store_true", help="List due schedules only")
     p_dispatch.add_argument("--schedule-id", default=None,
                             help="Run only this schedule, now, even if not due (a new "

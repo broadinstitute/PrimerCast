@@ -12,7 +12,7 @@ CROSS   = []
 HOST    = []
 
 # MULTIPLEX REQUIRED: Multiplex targets, will be ignored if not multiplex
-PANEL = ['TEST', 'TEST_2']
+PANEL = ['H1', 'H3']
 
 # Derived sets
 OFF_TARGETS = CROSS + HOST

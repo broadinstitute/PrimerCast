@@ -400,7 +400,9 @@ class DispatchResult:
 
 
 def _adapt_command() -> list[str]:
-    adapt = shutil.which("adapt")
+    # This environment's adapt first; one earlier on PATH may belong to another env.
+    sibling = Path(sys.executable).parent / "adapt"
+    adapt = str(sibling) if sibling.exists() else shutil.which("adapt")
     return [adapt] if adapt else [sys.executable, "-m", "primercast.adapt_cli"]
 
 
