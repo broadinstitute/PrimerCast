@@ -800,6 +800,9 @@ def _render_sidebar():
         if st.button(":material/public: Global Virus Distribution", key="sidebar_virus_map", type="tertiary"):
             _navigate("virus_map")
             st.rerun()
+        if st.button(":material/table_chart: Primer Resource", key="sidebar_resource", type="tertiary"):
+            _navigate("resource")
+            st.rerun()
         if RUNS_DIR.exists() and any(RUNS_DIR.iterdir()):
             if st.button(":material/stacks: Past Results", key="sidebar_results", type="tertiary"):
                 _navigate("results")
@@ -808,7 +811,7 @@ def _render_sidebar():
             _navigate("contact")
             st.rerun()
 
-        if page not in ("home", "virus_map", "contact", "results"):
+        if page not in ("home", "virus_map", "resource", "contact", "results"):
             st.divider()
 
             workflow = st.session_state.get("workflow", "design")
@@ -1236,6 +1239,185 @@ def _download_virus_map_data():
 
     status.text("Download complete!")
     st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Pre-designed primer resource
+# ---------------------------------------------------------------------------
+
+RESOURCE_DATA_DIR = Path(__file__).parent / "resource_data"
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+_RESOURCE_SETS = {
+    "viral": {
+        "label": "Viral targets",
+        "table": "viral_primers.csv.gz",
+        "excel": "Supplementary_Table_viral_qPCR_primers.xlsx",
+        "csv_name": "primercast_viral_qPCR_primers.csv",
+        "search": ("virus", "target", "segment_or_clade", "gene", "also_detects"),
+        "placeholder": "Search virus, target or gene  (e.g. Ebola, Lassa S, influenza)",
+        "unit": "targets",
+        "unit_col": "target",
+    },
+    "human": {
+        "label": "Human genes",
+        "table": "human_primers.csv.gz",
+        "excel": "Supplementary_Table_human_qPCR_primers.xlsx",
+        "csv_name": "primercast_human_qPCR_primers.csv",
+        "search": ("gene_symbol", "ensembl_gene_id", "mane_select_transcript",
+                   "refseq_mane_select"),
+        "placeholder": "Search gene symbol or ID  (e.g. GAPDH, ENSG00000111640, NM_002046)",
+        "unit": "genes",
+        "unit_col": "ensembl_gene_id",
+    },
+}
+
+
+@st.cache_data(show_spinner=False)
+def _resource_table(kind: str):
+    """Load one resource table. Cached across sessions on this server."""
+    import pandas as pd
+    return pd.read_csv(RESOURCE_DATA_DIR / _RESOURCE_SETS[kind]["table"])
+
+
+@st.cache_data(show_spinner=False)
+def _resource_search_key(kind: str):
+    """One lower-cased string per row, joining the searchable columns."""
+    df = _resource_table(kind)
+    cols = [c for c in _RESOURCE_SETS[kind]["search"] if c in df.columns]
+    key = df[cols[0]].fillna("").astype(str)
+    for col in cols[1:]:
+        key = key + " " + df[col].fillna("").astype(str)
+    return key.str.lower()
+
+
+@st.cache_data(show_spinner=False)
+def _resource_excel_bytes(kind: str) -> bytes:
+    return (RESOURCE_DATA_DIR / _RESOURCE_SETS[kind]["excel"]).read_bytes()
+
+
+@st.cache_data(show_spinner=False)
+def _resource_full_csv(kind: str) -> bytes:
+    return _resource_table(kind).to_csv(index=False).encode("utf-8")
+
+
+def _resource_search(kind: str, df, query: str):
+    """Rows whose searchable columns contain every whitespace-separated term."""
+    terms = query.lower().replace(",", " ").split()
+    if not terms:
+        return df
+    key = _resource_search_key(kind)
+    mask = key.str.contains(terms[0], regex=False)
+    for term in terms[1:]:
+        mask &= key.str.contains(term, regex=False)
+    return df[mask]
+
+
+def _resource_downloads(kind: str, view, total: int):
+    cfg = _RESOURCE_SETS[kind]
+    col_x, col_c = st.columns(2)
+    with col_x:
+        st.download_button(
+            "Full table (Excel)",
+            data=_resource_excel_bytes(kind),
+            file_name=cfg["excel"],
+            mime=_XLSX_MIME,
+            use_container_width=True,
+            key=f"resource_{kind}_xlsx",
+        )
+    with col_c:
+        if len(view) == total:
+            data, label = _resource_full_csv(kind), f"All {total:,} rows (CSV)"
+        else:
+            data = view.to_csv(index=False).encode("utf-8")
+            label = f"These {len(view):,} rows (CSV)"
+        st.download_button(
+            label,
+            data=data,
+            file_name=cfg["csv_name"],
+            mime="text/csv",
+            use_container_width=True,
+            key=f"resource_{kind}_csv",
+        )
+
+
+def _resource_tab(kind: str):
+    cfg = _RESOURCE_SETS[kind]
+    df = _resource_table(kind)
+    total = len(df)
+
+    query = st.text_input(
+        "Search",
+        key=f"resource_{kind}_query",
+        placeholder=cfg["placeholder"],
+        label_visibility="collapsed",
+    )
+    col_a, col_b, _ = st.columns([1.1, 1.3, 2])
+    with col_a:
+        best_only = st.checkbox(
+            "Best pair only", key=f"resource_{kind}_best",
+            help=f"Keep the first-ranked pair for each of the {cfg['unit']}.",
+        )
+    specific_only = False
+    if kind == "human":
+        with col_b:
+            specific_only = st.checkbox(
+                "Specific pairs only", key="resource_human_specific",
+                help="Hide the genes for which no pair passed the specificity screen.",
+            )
+
+    view = _resource_search(kind, df, query)
+    if best_only and "pair_rank" in view.columns:
+        view = view[view["pair_rank"] == 1]
+    if specific_only and "specificity_status" in view.columns:
+        view = view[view["specificity_status"] == "pass"]
+
+    unit_col = cfg["unit_col"]
+    n_units = view[unit_col].nunique() if unit_col in view.columns else 0
+    st.caption(f"{len(view):,} primer pairs · {n_units:,} {cfg['unit']}")
+
+    if view.empty:
+        st.info("No primer pairs match that search.")
+    else:
+        st.dataframe(view, use_container_width=True, hide_index=True, height=440)
+
+    _resource_downloads(kind, view, total)
+    st.caption(
+        "Column definitions, the off-target panels and the caveats are on the "
+        "**Read me** and **About** sheets of the Excel file."
+    )
+
+
+def _page_resource():
+    """Browse and download the pre-designed qPCR primer sets."""
+    st.markdown(
+        "<h3 style='margin-top:-1rem;margin-bottom:0.25rem;'>Primer Resource</h3>"
+        "<p style='color:gray;margin-bottom:0.75rem;'>"
+        "qPCR primer pairs designed with PrimerCast and screened against the human "
+        "transcriptome and, for the viral targets, against co-circulating pathogens: "
+        "three pairs for each of 91 targets across 54 human-infecting viruses, and up "
+        "to three for each of 19,213 human protein-coding genes (MANE Select "
+        "transcripts). These are the sets published as Supplementary Tables 1 and 2."
+        "</p>",
+        unsafe_allow_html=True,
+    )
+
+    missing = [
+        cfg["table"] for cfg in _RESOURCE_SETS.values()
+        if not (RESOURCE_DATA_DIR / cfg["table"]).exists()
+    ]
+    if missing:
+        st.warning("The primer resource tables are not available in this deployment.")
+        return
+
+    tab_viral, tab_human = st.tabs(
+        [_RESOURCE_SETS["viral"]["label"], _RESOURCE_SETS["human"]["label"]]
+    )
+    with tab_viral:
+        _resource_tab("viral")
+    with tab_human:
+        _resource_tab("human")
 
 
 def _page_virus_map():
@@ -6155,6 +6337,8 @@ def _render_page(page: str):
         _page_home()
     elif page == "virus_map":
         _page_virus_map()
+    elif page == "resource":
+        _page_resource()
     elif page == "contact":
         st.subheader("Contact")
         st.markdown(
