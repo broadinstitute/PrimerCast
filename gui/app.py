@@ -6246,8 +6246,10 @@ setTimeout(function() {
 # Runs in the app page itself (injected once from a component iframe). Streamlit's
 # "Running..." icon counts as activity, so long runs and fetches never time out.
 # Leaving the page is what closes the websocket; Streamlit would just reconnect
-# a socket closed in place. The goodbye page is a blob URL because Streamlit
-# serves static .html files as text/plain.
+# a socket closed in place. The goodbye page is this same app under ?closed=1:
+# a blob: URL is not rendered as a top-level navigation in every browser -- some
+# download it instead, which is what the reader gets, a stray .html file in their
+# Downloads folder and the page still sitting there.
 _IDLE_JS = """
 (function () {
   if (window.__pcIdle) return;
@@ -6269,17 +6271,16 @@ _IDLE_JS = """
     banner.textContent = "No activity for a while: this session will close in " + secs +
       " s to free server resources. Move the mouse or press a key to stay.";
   }
+  let closing = false;
   function closeSession() {
-    const back = location.href.replace(/"/g, "%22").replace(/</g, "%3C");
-    const html = '<!doctype html><meta charset="utf-8"><title>PrimerCast: session closed</title>' +
-      '<body style="font-family:sans-serif;max-width:560px;margin:15vh auto;padding:0 16px">' +
-      "<h2>Session closed</h2><p>This PrimerCast session was closed after " + __LIMIT_MIN__ +
-      " minutes of inactivity to free server resources. Settings and results shown on " +
-      "the page were not kept.</p>" +
-      '<p><a href="' + back + '" style="font-size:1.1em">Reconnect</a></p></body>';
-    location.replace(URL.createObjectURL(new Blob([html], { type: "text/html" })));
+    if (closing) return;
+    closing = true;
+    const url = new URL(location.href);
+    url.searchParams.set("closed", "1");
+    location.replace(url.toString());
   }
   setInterval(function () {
+    if (closing) return;
     if (document.querySelector('[data-testid="stStatusWidgetRunningIcon"]')) { bump(); return; }
     const idle = Date.now() - last;
     if (idle >= LIMIT) closeSession();
@@ -6293,13 +6294,35 @@ def _idle_timeout():
     """Close this browser session after IDLE_TIMEOUT_MINUTES without activity."""
     if IDLE_TIMEOUT_MINUTES <= 0:
         return
-    js = (_IDLE_JS.replace("__LIMIT_MIN__", str(IDLE_TIMEOUT_MINUTES))
-          .replace("__LIMIT__", str(IDLE_TIMEOUT_MINUTES * 60)))
+    js = _IDLE_JS.replace("__LIMIT__", str(IDLE_TIMEOUT_MINUTES * 60))
     st.components.v1.html(
         "<script>const p = window.parent; if (!p.__pcIdle) {"
         " const s = p.document.createElement('script');"
         f" s.textContent = {json.dumps(js)}; p.document.head.appendChild(s); }}</script>",
         height=0)
+
+
+def _page_session_closed():
+    """The goodbye page the idle timer navigates to (``?closed=1``).
+
+    Served by the app itself: leaving the old page is what closes the
+    websocket, which is what frees the session. The reconnect link drops
+    ``closed`` and keeps every other parameter, so a manage link survives.
+    """
+    from urllib.parse import urlencode
+
+    rest = [(k, v) for k, v in st.query_params.to_dict().items() if k != "closed"]
+    href = "./" + ("?" + urlencode(rest) if rest else "")
+    st.markdown(
+        "<div style='max-width:560px;margin:12vh auto;padding:0 16px'>"
+        "<h2>Session closed</h2>"
+        "<p>This PrimerCast session was closed after "
+        f"{IDLE_TIMEOUT_MINUTES} minutes of inactivity to free server resources. "
+        "Settings and results shown on the page were not kept.</p>"
+        f"<p><a href='{href}' target='_self' style='font-size:1.1em'>Reconnect</a></p>"
+        "</div>",
+        unsafe_allow_html=True,
+    )
 
 
 def _scroll_to_top():
@@ -6309,6 +6332,10 @@ def _scroll_to_top():
 
 
 def main():
+    if st.query_params.get("closed"):
+        _page_session_closed()
+        return
+
     _render_sidebar()
     _idle_timeout()
 
