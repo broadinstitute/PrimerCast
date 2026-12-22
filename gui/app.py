@@ -1322,28 +1322,25 @@ def _resource_tab(kind: str):
     df = _resource_table(kind)
     total = len(df)
 
-    col_q, col_f = st.columns([3, 2])
-    with col_q:
-        query = st.text_input(
-            "Search",
-            key=f"resource_{kind}_query",
-            placeholder=cfg["placeholder"],
-            label_visibility="collapsed",
+    query = st.text_input(
+        "Search",
+        key=f"resource_{kind}_query",
+        placeholder=cfg["placeholder"],
+        label_visibility="collapsed",
+    )
+    col_a, col_b, _ = st.columns([1.1, 1.3, 2])
+    with col_a:
+        best_only = st.checkbox(
+            "Best pair only", key=f"resource_{kind}_best",
+            help=f"Keep the first-ranked pair for each of the {cfg['unit']}.",
         )
-    with col_f:
-        sub_a, sub_b = st.columns(2)
-        with sub_a:
-            best_only = st.checkbox(
-                "Best pair only", key=f"resource_{kind}_best",
-                help="Keep the first-ranked pair for each target.",
+    specific_only = False
+    if kind == "human":
+        with col_b:
+            specific_only = st.checkbox(
+                "Specific pairs only", key="resource_human_specific",
+                help="Hide the genes for which no pair passed the specificity screen.",
             )
-        with sub_b:
-            specific_only = False
-            if kind == "human":
-                specific_only = st.checkbox(
-                    "Specific pairs only", key="resource_human_specific",
-                    help="Hide the genes for which no pair passed the specificity screen.",
-                )
 
     view = _resource_search(kind, df, query)
     if best_only and "pair_rank" in view.columns:
